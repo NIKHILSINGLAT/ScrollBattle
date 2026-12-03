@@ -7,12 +7,17 @@ import android.os.Process
 import android.provider.Settings
 import android.text.TextUtils
 import com.scrollbattle.domain.model.TrackingStatus
+import com.scrollbattle.service.PaymentGuardService
 import com.scrollbattle.service.ScrollBattleAccessibilityService
 
 object PermissionUtils {
 
     fun isAccessibilityServiceEnabled(context: Context): Boolean {
         if (ScrollBattleAccessibilityService.isServiceRunning) {
+            return true
+        }
+        // Switched off on purpose only while a payment app is open; it comes back on by itself.
+        if (PaymentGuardService.isPausedForPayment(context)) {
             return true
         }
         val expectedServiceName = "${context.packageName}/${ScrollBattleAccessibilityService::class.java.name}"

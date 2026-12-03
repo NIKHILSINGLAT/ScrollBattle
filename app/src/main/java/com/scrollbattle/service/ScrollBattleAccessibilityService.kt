@@ -48,6 +48,9 @@ class ScrollBattleAccessibilityService : AccessibilityService() {
 
         repository.refreshPermissions(applicationContext)
 
+        // Keep the payment guard running so UPI apps keep working while tracking is on.
+        PaymentGuardService.start(applicationContext)
+
         val filter = android.content.IntentFilter().apply {
             addAction("com.scrollbattle.ACTION_SHOW_PILL")
             addAction("com.scrollbattle.ACTION_SHOW_INTERRUPTION")

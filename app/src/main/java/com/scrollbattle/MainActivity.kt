@@ -21,6 +21,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         handleIntent(intent)
 
+        // Pauses tracking while UPI apps are open so payments are not blocked.
+        com.scrollbattle.service.PaymentGuardService.start(applicationContext)
+
         enableEdgeToEdge()
 
         setContent {
