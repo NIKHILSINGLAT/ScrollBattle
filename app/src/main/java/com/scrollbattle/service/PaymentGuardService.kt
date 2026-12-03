@@ -33,9 +33,15 @@ import androidx.core.content.ContextCompat
  * as soon as the user moves to any other app it switches it back ON. Nothing untrusted
  * runs during a payment, and Instagram tracking is otherwise always on.
  *
- * Writing the accessibility setting needs WRITE_SECURE_SETTINGS, which is granted once
- * over adb: `adb shell pm grant com.scrollbattle android.permission.WRITE_SECURE_SETTINGS`.
- * Without it the guard does nothing and the app behaves exactly as before.
+ * Two modes:
+ *  - Automatic (best): with WRITE_SECURE_SETTINGS, granted once over adb
+ *    (`adb shell pm grant com.scrollbattle android.permission.WRITE_SECURE_SETTINGS`),
+ *    tracking is switched off and back on with no taps. The grant survives reboots and
+ *    in-place updates; only an uninstall removes it, which the fixed signing key avoids.
+ *  - Fallback (no adb needed): if that permission is ever missing, the service switches
+ *    itself off with disableSelf() so the payment still goes through, and afterwards a
+ *    notification takes the user straight to the switch to turn tracking back on.
+ * Either way, a payment is never blocked by Scroll Battle.
  */
 class PaymentGuardService : Service() {
 
@@ -45,6 +51,9 @@ class PaymentGuardService : Service() {
         private const val NOTIFICATION_ID = 4201
         private const val PREFS = "payment_guard"
         private const val KEY_PAUSED = "paused_for_payment"
+        private const val KEY_NEEDS_MANUAL_RESUME = "needs_manual_resume"
+        private const val RESUME_CHANNEL_ID = "payment_guard_resume"
+        private const val RESUME_NOTIFICATION_ID = 4202
 
         private const val POLL_SCREEN_ON_MS = 400L
         private const val POLL_SCREEN_OFF_MS = 3_000L
@@ -83,7 +92,7 @@ class PaymentGuardService : Service() {
         )
 
         fun start(context: Context) {
-            if (!canWriteSecureSettings(context)) return
+            if (!canWriteSecureSettings(context) && !hasUsageAccess(context)) return
             val intent = Intent(context, PaymentGuardService::class.java)
             try {
                 ContextCompat.startForegroundService(context, intent)
@@ -96,6 +105,23 @@ class PaymentGuardService : Service() {
             ContextCompat.checkSelfPermission(
                 context, android.Manifest.permission.WRITE_SECURE_SETTINGS
             ) == PackageManager.PERMISSION_GRANTED
+
+        /** Usage Access is all the fallback mode needs (the user grants it in Settings, no adb). */
+        fun hasUsageAccess(context: Context): Boolean =
+            com.scrollbattle.util.PermissionUtils.isUsageAccessGranted(context)
+
+        /** Called when the accessibility service comes back on: clear the fallback reminder. */
+        fun onTrackingReconnected(context: Context) {
+            prefs(context).edit()
+                .putBoolean(KEY_NEEDS_MANUAL_RESUME, false)
+                .putBoolean(KEY_PAUSED, false)
+                .apply()
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .cancel(RESUME_NOTIFICATION_ID)
+        }
+
+        private fun prefs(context: Context) =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
         /** True while tracking is deliberately switched off because a payment app is open. */
         fun isPausedForPayment(context: Context): Boolean =
@@ -160,7 +186,7 @@ class PaymentGuardService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!canWriteSecureSettings(this)) {
+        if (!canWriteSecureSettings(this) && !hasUsageAccess(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -189,13 +215,59 @@ class PaymentGuardService : Service() {
 
         val inPaymentApp = foreground in PAYMENT_APPS
         val trackingOn = isTrackingEnabled(this)
+        val automatic = canWriteSecureSettings(this)
         if (inPaymentApp && trackingOn) {
-            setTrackingEnabled(this, false)
+            if (automatic) setTrackingEnabled(this, false) else pauseWithoutPermission()
         } else if (!inPaymentApp && !trackingOn && isPausedForPayment(this)) {
             // Only turn back on what we turned off; respect a user who disabled it by hand.
-            setTrackingEnabled(this, true)
+            if (automatic) {
+                setTrackingEnabled(this, true)
+            } else {
+                prefs(this).edit().putBoolean(KEY_PAUSED, false).apply()
+                showResumeReminder()
+            }
         }
         return POLL_SCREEN_ON_MS
+    }
+
+    /** Fallback: no WRITE_SECURE_SETTINGS, so the accessibility service turns itself off. */
+    private fun pauseWithoutPermission() {
+        val service = ScrollBattleAccessibilityService.instance ?: return
+        prefs(this).edit()
+            .putBoolean(KEY_PAUSED, true)
+            .putBoolean(KEY_NEEDS_MANUAL_RESUME, true)
+            .apply()
+        service.disableSelf()
+        Log.i(TAG, "Tracking paused for payment app (fallback, no adb permission)")
+    }
+
+    /** Fallback: Android does not let an app re-enable accessibility itself, so ask with one tap. */
+    private fun showResumeReminder() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(RESUME_CHANNEL_ID, "Turn tracking back on", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+        val open = android.app.PendingIntent.getActivity(
+            this, 0,
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = NotificationCompat.Builder(this, RESUME_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+            .setContentTitle("Payment done? Turn Scroll Battle back on")
+            .setContentText("Tracking was paused so your UPI payment could go through. Tap to switch it on.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        try {
+            manager.notify(RESUME_NOTIFICATION_ID, notification)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Notifications not allowed; resume reminder not shown", e)
+        }
+        Log.i(TAG, "Asked user to turn tracking back on (fallback)")
     }
 
     private fun latestForegroundPackage(): String? {

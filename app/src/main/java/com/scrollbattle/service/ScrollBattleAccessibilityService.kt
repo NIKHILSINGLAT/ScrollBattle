@@ -26,11 +26,17 @@ class ScrollBattleAccessibilityService : AccessibilityService() {
     companion object {
         var isServiceRunning = false
             private set
+
+        /** The running service, so the payment guard can call disableSelf() without adb. */
+        @Volatile
+        var instance: ScrollBattleAccessibilityService? = null
+            private set
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         isServiceRunning = true
+        instance = this
 
         repository = DefaultScrollBattleRepository.getInstance(applicationContext)
         overlayManager = FloatingOverlayManager(this)
@@ -49,6 +55,7 @@ class ScrollBattleAccessibilityService : AccessibilityService() {
         repository.refreshPermissions(applicationContext)
 
         // Keep the payment guard running so UPI apps keep working while tracking is on.
+        PaymentGuardService.onTrackingReconnected(applicationContext)
         PaymentGuardService.start(applicationContext)
 
         val filter = android.content.IntentFilter().apply {
@@ -336,6 +343,7 @@ class ScrollBattleAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         isServiceRunning = false
+        if (instance === this) instance = null
         try {
             unregisterReceiver(testReceiver)
         } catch (e: Exception) {

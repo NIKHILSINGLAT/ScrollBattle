@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
@@ -15,8 +17,38 @@ android {
         versionName = "1.3.0"
     }
 
+    // One fixed signing key for every build (this PC, CI, release). Android only lets an
+    // app update in place when the key matches; a different key forces an uninstall, and
+    // an uninstall wipes the payment guard's one-time WRITE_SECURE_SETTINGS grant.
+    // Key path: env SCROLLBATTLE_KEYSTORE or `scrollbattle.keystore=` in local.properties.
+    val localProps = Properties().apply {
+        val f = rootProject.file("local.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    val stableKeystore = (System.getenv("SCROLLBATTLE_KEYSTORE")
+        ?: localProps.getProperty("scrollbattle.keystore"))
+        ?.let { file(it) }
+        ?.takeIf { it.exists() }
+    signingConfigs {
+        if (stableKeystore != null) {
+            create("stable") {
+                storeFile = stableKeystore
+                storePassword = System.getenv("SCROLLBATTLE_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("SCROLLBATTLE_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("SCROLLBATTLE_KEY_PASSWORD") ?: "android"
+            }
+        }
+    }
+    if (stableKeystore == null) {
+        logger.warn("ScrollBattle: stable keystore not found; this build cannot update the installed app in place.")
+    }
+
     buildTypes {
+        debug {
+            if (stableKeystore != null) signingConfig = signingConfigs.getByName("stable")
+        }
         release {
+            if (stableKeystore != null) signingConfig = signingConfigs.getByName("stable")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

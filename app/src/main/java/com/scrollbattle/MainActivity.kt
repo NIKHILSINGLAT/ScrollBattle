@@ -23,6 +23,13 @@ class MainActivity : ComponentActivity() {
 
         // Pauses tracking while UPI apps are open so payments are not blocked.
         com.scrollbattle.service.PaymentGuardService.start(applicationContext)
+        // Lets the guard remind you to turn tracking back on if it ever has to use its fallback.
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4203)
+        }
 
         enableEdgeToEdge()
 
